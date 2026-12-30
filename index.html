@@ -4139,14 +4139,20 @@ function shuffle(a){a=a.slice();for(var i=a.length-1;i>0;i--){var j=Math.floor(M
 function rng(seed){return function(){seed|=0;seed=seed+0x6D2B79F5|0;var t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
 var MUSIC_AT=20,FIRST_AT=28,END_T=172.016;
 var running=false,audio=null,preloaded=false;
+/* iOS Safari dies under the finale preload at page load (23MB of photos,
+   videos and music decoded and held while the 3D game also starts), so on
+   iPhone/iPad nothing finale-related loads until the vault code stage.
+   Android keeps the original warm-everything-early behaviour untouched. */
+var IS_IOS=/iPhone|iPad|iPod/.test(navigator.userAgent||"")||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
+var vaultStage=false;
 var warmImgs=[],warmDone={},warmVideos={};
-function preloadMusic(){if(audio)return;try{audio=new Audio();audio.preload="auto";audio.src=MUSIC;audio.load()}catch(e){}}
+function preloadMusic(){if(audio||(IS_IOS&&!vaultStage))return;try{audio=new Audio();audio.preload="auto";audio.src=MUSIC;audio.load()}catch(e){}}
 /* warm every memory long before the vault, starting at page load:
    photos and posters decoded and kept in memory, video first frames
    and buffers ready, so nothing appears late or flickers in and out
    while the camera is already looking at it */
 function preloadMemories(){
- if(preloaded)return;preloaded=true;
+ if(preloaded||(IS_IOS&&!vaultStage))return;preloaded=true;
  var queue=MEDIA.filter(function(m){return m.final})
   .concat(MEDIA.filter(function(m){return m.featured&&!m.final}))
   .concat(MEDIA.filter(function(m){return!m.featured&&!m.final})),index=0;
@@ -4158,32 +4164,39 @@ function preloadMemories(){
    var v=document.createElement("video");
    v.muted=true;v.defaultMuted=true;v.loop=true;v.playsInline=true;
    v.setAttribute("muted","");v.setAttribute("playsinline","");
-   v.preload=m.featured?"auto":"metadata";v.src=m.src;v.load();
+   v.preload=IS_IOS?"metadata":(m.featured?"auto":"metadata");v.src=m.src;v.load();
    warmVideos[m.src]=v;
   }catch(e){}
-  setTimeout(warmVideoBatch,320);
+  setTimeout(warmVideoBatch,IS_IOS?650:320);
  }
  function batch(){
-  var end=Math.min(queue.length,index+2);
+  var end=Math.min(queue.length,index+(IS_IOS?1:2));
   for(;index<end;index++){
    (function(m){
     var s=m.type==="photo"?m.src:(m.poster||m.src);
-    try{var im=new Image();im.decoding="async";im.src=s;warmImgs.push(im);
+    try{var im=new Image();im.decoding="async";im.src=s;if(!IS_IOS)warmImgs.push(im);
      var done=function(){warmDone[s]=1};
      if(im.decode)im.decode().then(done).catch(done);
      else{im.onload=done;im.onerror=done}
     }catch(e){}
    })(queue[index]);
   }
-  if(index<queue.length)setTimeout(batch,70);
+  if(index<queue.length)setTimeout(batch,IS_IOS?140:70);
   else{preloadMusic();warmVideoBatch()}
  }
  setTimeout(batch,60);
 }
 preloadMemories();
 document.addEventListener("pointerdown",function(){preloadMusic();preloadMemories()},{once:true});
+window.__mvPreload=function(){vaultStage=true;preloadMusic();preloadMemories()};
+if(IS_IOS){var vaultWatch=setInterval(function(){
+ try{var txt=document.body?document.body.textContent:"";
+  if(txt.indexOf("محاولات متبقية")>=0||txt.indexOf("اعرض النهاية")>=0){
+   clearInterval(vaultWatch);window.__mvPreload();
+  }}catch(e){}
+},1500);}
 window.__mvStart=function(onDone){
- if(running)return;running=true;if(window.__keepScreenOn)window.__keepScreenOn();preloadMusic();preloadMemories();
+ if(running)return;running=true;vaultStage=true;if(window.__keepScreenOn)window.__keepScreenOn();preloadMusic();preloadMemories();
  var gameRoot=document.querySelector("[data-game-root]");
  var prevVis=gameRoot?gameRoot.style.visibility:"";
  var ga=window.__hayakAudio||null,engine=null;
@@ -4273,13 +4286,14 @@ window.__mvStart=function(onDone){
  function makeItem(m,scene,idx){
   var fig=document.createElement("figure");fig.className="mv-card";fig.style.display="none";
   var poster=document.createElement("img");poster.alt="";poster.decoding="async";
-  poster.src=m.type==="photo"?m.src:(m.poster||"");
+  var posterSrc=m.type==="photo"?m.src:(m.poster||"");
+  if(!IS_IOS)poster.src=posterSrc;
   fig.appendChild(poster);
   var media=poster;
   if(m.type==="video"){
    media=warmVideos[m.src]||document.createElement("video");
    media.muted=true;media.defaultMuted=true;media.loop=true;
-   media.playsInline=true;media.preload="auto";
+   media.playsInline=true;media.preload=IS_IOS?"metadata":"auto";
    media.setAttribute("muted","");media.setAttribute("playsinline","");
    if(!media.src)media.src=m.src;
    /* the poster stays under the video for good: if a frame ever
@@ -4292,7 +4306,7 @@ window.__mvStart=function(onDone){
   worldEl.appendChild(fig);
   var r=rng(3000+items.length*7919);
   var it={m:m,el:fig,media:media,poster:poster,aspect:m.w/m.h,scene:scene,idx:idx,
-    ph:r()*6.28,jx:r()*2-1,jy:r()*2-1,playing:false,lastPlayTry:-9,srcSet:true,
+    ph:r()*6.28,jx:r()*2-1,jy:r()*2-1,playing:false,lastPlayTry:-9,srcSet:!IS_IOS||!!(media&&media.src),posterSet:!IS_IOS,posterSrc:posterSrc,
     loaded:m.type!=="photo"||warm,loadFade:(m.type!=="photo"||warm)?1:0,shown:false,shade:-1,
     D:0,x:0,y:0,bw:480,ry:0,rz:0,dz:9999,op:0};
   if(m.type==="photo")poster.addEventListener("load",function(){it.loaded=true});
@@ -4325,7 +4339,7 @@ window.__mvStart=function(onDone){
   it.rz=(r()*2-1)*4.2;
  });
  var finalFig=document.createElement("figure");finalFig.className="mv-card";finalFig.style.display="none";
- var finalImg=document.createElement("img");finalImg.alt="";finalImg.decoding="async";finalImg.src=finalMedia.src;var finalSrcSet=true;
+ var finalImg=document.createElement("img");finalImg.alt="";finalImg.decoding="async";if(!IS_IOS)finalImg.src=finalMedia.src;var finalSrcSet=!IS_IOS;
  finalFig.appendChild(finalImg);worldEl.appendChild(finalFig);
  var FINAL_D=camAt(128.5)+620; /* we stop 620 units in front of it and stay 15s */
  var worldScale=1,depthScale=1,lastLW=0,lastLH=0,creditsCache=0,dustCleared=false;
@@ -4350,6 +4364,7 @@ window.__mvStart=function(onDone){
  function playMedia(it,t){
   if(it.m.type!=="video"||it.playing||t-it.lastPlayTry<.8)return;
   it.lastPlayTry=t;it.media.muted=true;it.media.loop=true;
+  if(IS_IOS)it.media.preload="auto";
   if(!it.srcSet){it.srcSet=true;it.media.src=it.m.src}
   /* a video always continues from where it paused and only repeats
      after its full duration: some phones reset a paused video to 0,
@@ -4494,6 +4509,7 @@ window.__mvStart=function(onDone){
   /* memories suspended in the space we are walking through */
   var candidates=[],visible=0;
   items.forEach(function(it){
+   if(!it.posterSet&&it.dz<3600){it.posterSet=true;it.poster.src=it.posterSrc}
    if(it.loaded&&it.loadFade<1)it.loadFade=Math.min(1,it.loadFade+dt*2.4);
    var op=(it.dz>-520&&it.dz<2900)?itemOpacity(it,t):0;
    it.op=op;
