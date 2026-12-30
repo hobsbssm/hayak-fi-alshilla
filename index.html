@@ -4096,10 +4096,10 @@ void main() {
 #mv-stage{position:absolute;inset:0;z-index:10;perspective:850px;perspective-origin:50% 46%;overflow:hidden}
 #mv-world{position:absolute;inset:0;transform-style:preserve-3d;will-change:transform}
 .mv-rib{position:absolute;left:50%;top:46%;border-left:88px solid #120e0a;border-right:88px solid #120e0a;border-top:68px solid #15110d;box-shadow:inset 3px 0 0 rgba(255,214,150,.16),inset -3px 0 0 rgba(255,214,150,.16),inset 0 3px 0 rgba(255,214,150,.12),inset 60px 0 70px rgba(0,0,0,.8),inset -60px 0 70px rgba(0,0,0,.8),inset 0 52px 70px rgba(0,0,0,.75);opacity:0;pointer-events:none}
-.mv-card{position:absolute;left:50%;top:46%;margin:0;background:#000;border:1px solid rgba(255,236,200,.34);border-radius:3px;box-shadow:0 0 46px rgba(255,205,130,.30),0 26px 62px rgba(0,0,0,.88);overflow:hidden;opacity:0;pointer-events:none;backface-visibility:hidden}
+.mv-card{position:absolute;left:50%;top:46%;margin:0;background:#000;border:1px solid rgba(255,236,200,.34);border-radius:3px;box-shadow:0 0 30px rgba(255,205,130,.30),0 18px 42px rgba(0,0,0,.88);overflow:hidden;opacity:0;pointer-events:none;backface-visibility:hidden}
 .mv-card:after{content:"";position:absolute;inset:0;background:#000;opacity:var(--shade,0);pointer-events:none}
 .mv-card img,.mv-card video{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover;background:#000}
-.mv-card video{opacity:0;transition:opacity .7s ease}
+.mv-card video{opacity:0;transition:opacity .45s ease}
 #mv-dustcanvas{position:absolute;inset:0;z-index:35;pointer-events:none}
 #mv-fade{position:absolute;inset:0;background:#000;opacity:0;z-index:50;pointer-events:none}
 #mv-title{position:absolute;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;text-align:center;opacity:0;pointer-events:none;padding:0 6vw}
@@ -4139,21 +4139,48 @@ function shuffle(a){a=a.slice();for(var i=a.length-1;i>0;i--){var j=Math.floor(M
 function rng(seed){return function(){seed|=0;seed=seed+0x6D2B79F5|0;var t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
 var MUSIC_AT=20,FIRST_AT=28,END_T=172.016;
 var running=false,audio=null,preloaded=false;
+var warmImgs=[],warmDone={},warmVideos={};
 function preloadMusic(){if(audio)return;try{audio=new Audio();audio.preload="auto";audio.src=MUSIC;audio.load()}catch(e){}}
+/* warm every memory long before the vault, starting at page load:
+   photos and posters decoded and kept in memory, video first frames
+   and buffers ready, so nothing appears late or flickers in and out
+   while the camera is already looking at it */
 function preloadMemories(){
- if(preloaded)return;preloaded=true;preloadMusic();
- var single=!!window.__HAYAK_SINGLE_FILE__;
- var queue=MEDIA.filter(function(m){return m.featured||m.final}).concat(single?[]:MEDIA.filter(function(m){return!m.featured&&!m.final})),index=0;
- function batch(){
-  var end=Math.min(queue.length,index+(single?1:3));
-  for(;index<end;index++){
-   var m=queue[index];
-   try{var im=new Image();im.decoding="async";im.src=m.type==="photo"?m.src:(m.poster||m.src);if(!single&&im.decode)im.decode().catch(function(){})}catch(e){}
-  }
-  if(index<queue.length){if(window.requestIdleCallback)requestIdleCallback(batch,{timeout:single?2600:900});else setTimeout(batch,120)}
+ if(preloaded)return;preloaded=true;
+ var queue=MEDIA.filter(function(m){return m.final})
+  .concat(MEDIA.filter(function(m){return m.featured&&!m.final}))
+  .concat(MEDIA.filter(function(m){return!m.featured&&!m.final})),index=0;
+ var vids=MEDIA.filter(function(m){return m.type==="video"}),vi=0;
+ function warmVideoBatch(){
+  if(vi>=vids.length)return;
+  var m=vids[vi++];
+  try{
+   var v=document.createElement("video");
+   v.muted=true;v.defaultMuted=true;v.loop=true;v.playsInline=true;
+   v.setAttribute("muted","");v.setAttribute("playsinline","");
+   v.preload=m.featured?"auto":"metadata";v.src=m.src;v.load();
+   warmVideos[m.src]=v;
+  }catch(e){}
+  setTimeout(warmVideoBatch,320);
  }
- if(window.requestIdleCallback)requestIdleCallback(batch,{timeout:single?2600:1200});else setTimeout(batch,400);
+ function batch(){
+  var end=Math.min(queue.length,index+2);
+  for(;index<end;index++){
+   (function(m){
+    var s=m.type==="photo"?m.src:(m.poster||m.src);
+    try{var im=new Image();im.decoding="async";im.src=s;warmImgs.push(im);
+     var done=function(){warmDone[s]=1};
+     if(im.decode)im.decode().then(done).catch(done);
+     else{im.onload=done;im.onerror=done}
+    }catch(e){}
+   })(queue[index]);
+  }
+  if(index<queue.length)setTimeout(batch,70);
+  else{preloadMusic();warmVideoBatch()}
+ }
+ setTimeout(batch,60);
 }
+preloadMemories();
 document.addEventListener("pointerdown",function(){preloadMusic();preloadMemories()},{once:true});
 window.__mvStart=function(onDone){
  if(running)return;running=true;if(window.__keepScreenOn)window.__keepScreenOn();preloadMusic();preloadMemories();
@@ -4244,23 +4271,29 @@ window.__mvStart=function(onDone){
   return a>1.25?hi:(a<0.8?lo:(lo+hi)/2);
  }
  function makeItem(m,scene,idx){
-  var fig=document.createElement("figure");fig.className="mv-card";
+  var fig=document.createElement("figure");fig.className="mv-card";fig.style.display="none";
   var poster=document.createElement("img");poster.alt="";poster.decoding="async";
+  poster.src=m.type==="photo"?m.src:(m.poster||"");
   fig.appendChild(poster);
   var media=poster;
   if(m.type==="video"){
-   media=document.createElement("video");media.muted=true;media.defaultMuted=true;media.loop=true;
-   media.playsInline=true;media.preload="none";
+   media=warmVideos[m.src]||document.createElement("video");
+   media.muted=true;media.defaultMuted=true;media.loop=true;
+   media.playsInline=true;media.preload="auto";
    media.setAttribute("muted","");media.setAttribute("playsinline","");
-   media.addEventListener("playing",function(){media.style.opacity="1";setTimeout(function(){if(!media.paused)poster.style.visibility="hidden"},820)});
+   if(!media.src)media.src=m.src;
+   /* the poster stays under the video for good: if a frame ever
+      stalls, the still image shows instead of a black flash */
+   media.addEventListener("playing",function(){media.style.opacity="1"});
    fig.appendChild(media);
   }
+  var warm=!!warmDone[m.type==="photo"?m.src:(m.poster||"")]||(poster.complete&&poster.naturalWidth>0);
   poster.addEventListener("error",function(){fig.style.display="none"});
   worldEl.appendChild(fig);
   var r=rng(3000+items.length*7919);
   var it={m:m,el:fig,media:media,poster:poster,aspect:m.w/m.h,scene:scene,idx:idx,
-    ph:r()*6.28,jx:r()*2-1,jy:r()*2-1,playing:false,lastPlayTry:-9,srcSet:false,
-    loaded:m.type!=="photo",loadFade:m.type!=="photo"?1:0,srcSet2:false,shown:false,shade:-1,
+    ph:r()*6.28,jx:r()*2-1,jy:r()*2-1,playing:false,lastPlayTry:-9,srcSet:true,
+    loaded:m.type!=="photo"||warm,loadFade:(m.type!=="photo"||warm)?1:0,shown:false,shade:-1,
     D:0,x:0,y:0,bw:480,ry:0,rz:0,dz:9999,op:0};
   if(m.type==="photo")poster.addEventListener("load",function(){it.loaded=true});
   items.push(it);return it;
@@ -4291,8 +4324,8 @@ window.__mvStart=function(onDone){
   it.ry=-Math.atan2(it.x,950)*57.3*.78+(r()*2-1)*7;
   it.rz=(r()*2-1)*4.2;
  });
- var finalFig=document.createElement("figure");finalFig.className="mv-card";
- var finalImg=document.createElement("img");finalImg.alt="";finalImg.decoding="async";var finalSrcSet=false;
+ var finalFig=document.createElement("figure");finalFig.className="mv-card";finalFig.style.display="none";
+ var finalImg=document.createElement("img");finalImg.alt="";finalImg.decoding="async";finalImg.src=finalMedia.src;var finalSrcSet=true;
  finalFig.appendChild(finalImg);worldEl.appendChild(finalFig);
  var FINAL_D=camAt(128.5)+620; /* we stop 620 units in front of it and stay 15s */
  var worldScale=1,depthScale=1,lastLW=0,lastLH=0,creditsCache=0,dustCleared=false;
@@ -4459,15 +4492,18 @@ window.__mvStart=function(onDone){
    if(rop>.003)ribEls[ri].style.transform="translate(-50%,-50%) translate3d(0,0,"+(-rdz*depthScale)+"px)";
   }
   /* memories suspended in the space we are walking through */
-  var candidates=[],visible=0,srcBudget=1;
+  var candidates=[],visible=0;
   items.forEach(function(it){
-   if(it.loaded&&it.loadFade<1)it.loadFade=Math.min(1,it.loadFade+dt*.8);
+   if(it.loaded&&it.loadFade<1)it.loadFade=Math.min(1,it.loadFade+dt*2.4);
    var op=(it.dz>-520&&it.dz<2900)?itemOpacity(it,t):0;
    it.op=op;
-   if(!it.srcSet2&&it.dz<3400&&it.dz>-600){it.srcSet2=true;it.poster.src=it.m.type==="photo"?it.m.src:(it.m.poster||"")}
-   if(op>.003){
-    visible++;
-    if(!it.shown){it.shown=true;it.el.style.display="block";it.el.style.willChange="transform,opacity"}
+   /* keep the card's layer alive through its whole fade so it never
+      pops out and back; drop it only well outside the view window */
+   if(it.dz>-860&&it.dz<3350){
+    if(op>.003)visible++;
+    if(!it.shown){it.shown=true;it.el.style.display="block"}
+    var wc=it.dz<1750?"transform,opacity":"auto";
+    if(it._wc!==wc){it._wc=wc;it.el.style.willChange=wc}
     var floatY=Math.sin(t*.42+it.ph)*9+Math.sin(t*.23+it.ph*1.7)*5;
     var driftX=Math.sin(t*.16+it.ph)*10;
     it.el.style.transform="translate(-50%,-50%) translate3d("+((it.x+driftX)*worldScale)+"px,"+((it.y+floatY)*worldScale)+"px,"+(-it.dz*depthScale)+"px) rotateY("+it.ry+"deg) rotateZ("+(it.rz+Math.sin(t*.3+it.ph)*.7)+"deg)";
@@ -4475,10 +4511,9 @@ window.__mvStart=function(onDone){
     if(it.shade!==sh){it.shade=sh;it.el.style.setProperty("--shade",String(sh))}
     setOp(it.el,op);
     if(it.m.type==="video"){
-     if(!it.srcSet&&srcBudget>0&&it.dz<2700&&it.dz>-400){srcBudget--;it.srcSet=true;it.media.preload="auto";it.media.src=it.m.src;try{it.media.load()}catch(e){}}
-     if((op>.5&&it.dz<1550)||(it.playing&&op>.14&&it.dz<2150&&it.dz>-520))candidates.push({it:it,score:(op/(it.dz+320))*(it.playing?1.7:1)});
+     if((op>.32&&it.dz<1900)||(it.playing&&op>.10&&it.dz<2250&&it.dz>-620))candidates.push({it:it,score:(op/(it.dz+320))*(it.playing?1.7:1)});
     }
-   }else if(it.shown){it.shown=false;it.el.style.display="none";it.el.style.willChange="auto";setOp(it.el,0)}
+   }else if(it.shown){it.shown=false;it.el.style.display="none";it.el.style.willChange="auto";it._wc="auto";setOp(it.el,0)}
   });
   candidates.sort(function(a,b){return b.score-a.score});
   /* once a video has started it keeps its slot until it leaves the
