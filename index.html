@@ -4156,7 +4156,7 @@ function preloadMemories(){
  var queue=MEDIA.filter(function(m){return m.final})
   .concat(MEDIA.filter(function(m){return m.featured&&!m.final}))
   .concat(MEDIA.filter(function(m){return!m.featured&&!m.final})),index=0;
- var vids=MEDIA.filter(function(m){return m.type==="video"}),vi=0;
+ var vids=MEDIA.filter(function(m){return m.type==="video"&&(!IS_IOS||m.featured)}),vi=0;
  function warmVideoBatch(){
   if(vi>=vids.length)return;
   var m=vids[vi++];
@@ -4167,38 +4167,41 @@ function preloadMemories(){
    v.preload=IS_IOS?"metadata":(m.featured?"auto":"metadata");v.src=m.src;v.load();
    warmVideos[m.src]=v;
   }catch(e){}
-  setTimeout(warmVideoBatch,IS_IOS?650:320);
+  setTimeout(warmVideoBatch,IS_IOS?900:320);
  }
  function batch(){
   var end=Math.min(queue.length,index+(IS_IOS?1:2));
   for(;index<end;index++){
    (function(m){
     var s=m.type==="photo"?m.src:(m.poster||m.src);
-    try{var im=new Image();im.decoding="async";im.src=s;if(!IS_IOS)warmImgs.push(im);
+    try{var im=new Image();im.decoding="async";
      var done=function(){warmDone[s]=1};
-     if(im.decode)im.decode().then(done).catch(done);
-     else{im.onload=done;im.onerror=done}
+     im.onload=done;im.onerror=done;im.src=s;
+     if(!IS_IOS){warmImgs.push(im);if(im.decode)im.decode().then(done).catch(done)}
+     if(im.complete)done();
     }catch(e){}
    })(queue[index]);
   }
-  if(index<queue.length)setTimeout(batch,IS_IOS?140:70);
+  if(index<queue.length)setTimeout(batch,70);
   else{preloadMusic();warmVideoBatch()}
  }
  setTimeout(batch,60);
 }
 preloadMemories();
 document.addEventListener("pointerdown",function(){preloadMusic();preloadMemories()},{once:true});
-window.__mvPreload=function(){vaultStage=true;preloadMusic();preloadMemories()};
+window.__mvPreload=function(){vaultStage=true;if(!IS_IOS)preloadMusic();preloadMemories()};
 if(IS_IOS){var vaultWatch=setInterval(function(){
- try{var txt=document.body?document.body.textContent:"";
-  if(txt.indexOf("محاولات متبقية")>=0||txt.indexOf("اعرض النهاية")>=0){
+ try{var gr=document.querySelector("[data-game-root]");
+  var txt=gr?gr.textContent:"";
+  if(txt.indexOf("أدخل رمز الأرقام التسعة")>=0||txt.indexOf("محاولات متبقية")>=0||txt.indexOf("اعرض النهاية")>=0){
    clearInterval(vaultWatch);window.__mvPreload();
   }}catch(e){}
-},1500);}
-window.__mvStart=function(onDone){
- if(running)return;running=true;vaultStage=true;if(window.__keepScreenOn)window.__keepScreenOn();preloadMusic();preloadMemories();
+},800);}
+function mvStartInner(onDone){
+ if(running)return;running=true;window.__mvFinished=false;vaultStage=true;if(window.__keepScreenOn)window.__keepScreenOn();preloadMusic();preloadMemories();
  var gameRoot=document.querySelector("[data-game-root]");
  var prevVis=gameRoot?gameRoot.style.visibility:"";
+ var prevDisp=gameRoot?gameRoot.style.display:"";
  var ga=window.__hayakAudio||null,engine=null;
  try{engine=window.__hayak&&window.__hayak.mansion?window.__hayak.mansion():null}catch(e){}
  /* ending: silence every game sound; only the memories music, and only from t=20 */
@@ -4207,17 +4210,45 @@ window.__mvStart=function(onDone){
   if(ga.sfxGain)ga.sfxGain.gain.setTargetAtTime(0,ga.ctx.currentTime,.25);
  }}catch(e){}
  try{if(engine){if(engine.setPaused)engine.setPaused(true);if(engine.raf){cancelAnimationFrame(engine.raf);engine.raf=0}}}catch(e){}
- /* start the track muted inside the tap gesture so it may unmute at t=20 on phones */
- var musicStarted=false;
- try{audio.pause();audio.currentTime=0;audio.loop=false;audio.muted=true;audio.volume=0;audio.playbackRate=1;
-  var p0=audio.play();if(p0&&p0.catch)p0.catch(function(){});
- }catch(e){}
- function startMusic(){
-  if(musicStarted)return;musicStarted=true;
-  try{audio.currentTime=0;audio.muted=false;audio.volume=1;
-   var pr=audio.play();if(pr&&pr.catch)pr.catch(function(){try{audio.muted=false;audio.volume=1}catch(e){}});
-  }catch(e){}
+ /* iOS: hand the game's GPU memory to the finale; the score screen is
+    plain UI and the renderer re-uploads if the game resumes */
+ if(IS_IOS){
+  try{if(gameRoot)gameRoot.style.display="none"}catch(e){}
+  try{if(engine&&engine.renderer&&engine.renderer.dispose)engine.renderer.dispose()}catch(e){}
  }
+ /* start the track muted inside the tap gesture so it may unmute at t=20 on phones */
+ var musicStarted=false,musicWanted=false,musicReset=false,musicTryAt=-9;
+ try{if(audio){audio.pause();audio.loop=false;audio.muted=true;audio.volume=0;audio.playbackRate=1;
+  try{audio.currentTime=0}catch(e){}
+  var p0=audio.play();if(p0&&p0.catch)p0.catch(function(){});
+ }}catch(e){}
+ function startMusic(){
+  if(!IS_IOS){
+   if(musicStarted)return;musicStarted=true;
+   try{audio.currentTime=0;audio.muted=false;audio.volume=1;
+    var pr=audio.play();if(pr&&pr.catch)pr.catch(function(){try{audio.muted=false;audio.volume=1}catch(e){}});
+   }catch(e){}
+   return;
+  }
+  /* iOS: a rejected or interrupted play() must not end the music for
+     good; keep retrying (throttled) until it is audibly running */
+  if(musicStarted&&audio&&!audio.paused&&!audio.muted)return;
+  var nowS=performance.now()/1000;
+  if(nowS-musicTryAt<1.6)return;musicTryAt=nowS;
+  if(!audio){preloadMusic();if(!audio)return}
+  try{audio.muted=false;audio.volume=1}catch(e){}
+  if(!musicReset){musicReset=true;
+   try{if(audio.currentTime>2&&audio.readyState>=1)audio.currentTime=0}catch(e){}}
+  musicStarted=true;
+  try{var pr2=audio.play();
+   if(pr2&&pr2.catch)pr2.catch(function(){musicStarted=false;try{audio.muted=false;audio.volume=1}catch(e){}});
+  }catch(e){musicStarted=false}
+ }
+ if(IS_IOS)document.addEventListener("pointerdown",function(){
+  if(finished)return;
+  if(musicWanted){musicTryAt=-9;startMusic()}
+  else try{if(audio&&audio.paused){audio.muted=true;var pp=audio.play();if(pp&&pp.catch)pp.catch(function(){})}}catch(e){}
+ });
  var bolts="",spokes="",i;
  for(i=0;i<8;i++)bolts+='<div class="mv-bolt" data-a="'+(i*45)+'"></div>';
  for(i=0;i<5;i++)spokes+='<div class="mv-spoke" style="transform:rotate('+(i*72)+'deg)"></div>';
@@ -4302,14 +4333,23 @@ window.__mvStart=function(onDone){
    fig.appendChild(media);
   }
   var warm=!!warmDone[m.type==="photo"?m.src:(m.poster||"")]||(poster.complete&&poster.naturalWidth>0);
-  poster.addEventListener("error",function(){fig.style.display="none"});
+  var itRef=null;
+  poster.addEventListener("error",function(){
+   if(!IS_IOS){fig.style.display="none";return}
+   if(itRef&&!itRef.released&&itRef.posterTries<8){
+    itRef.posterSet=false;
+    itRef.retryAt=performance.now()+1200+itRef.posterTries*800;
+   }
+  });
   worldEl.appendChild(fig);
   var r=rng(3000+items.length*7919);
   var it={m:m,el:fig,media:media,poster:poster,aspect:m.w/m.h,scene:scene,idx:idx,
     ph:r()*6.28,jx:r()*2-1,jy:r()*2-1,playing:false,lastPlayTry:-9,srcSet:!IS_IOS||!!(media&&media.src),posterSet:!IS_IOS,posterSrc:posterSrc,
     loaded:m.type!=="photo"||warm,loadFade:(m.type!=="photo"||warm)?1:0,shown:false,shade:-1,
+    posterTries:0,retryAt:0,released:false,
     D:0,x:0,y:0,bw:480,ry:0,rz:0,dz:9999,op:0};
-  if(m.type==="photo")poster.addEventListener("load",function(){it.loaded=true});
+  itRef=it;
+  if(m.type==="photo"||IS_IOS)poster.addEventListener("load",function(){it.loaded=true});
   items.push(it);return it;
  }
  /* individual encounters: ahead, left or right, at eye height, never twice the same */
@@ -4322,6 +4362,11 @@ window.__mvStart=function(onDone){
   it.bw=baseWidth(m,382,598);
   it.ry=-Math.atan2(it.x,1050)*57.3*.72;
   it.rz=(k%2?-1:1)*(1.6+(k%3));
+ });
+ if(IS_IOS)items.forEach(function(it){
+  it.posterSet=true;it.posterTries++;
+  try{it.poster.fetchPriority="high"}catch(e){}
+  it.poster.src=it.posterSrc;
  });
  /* the grand space: every remaining memory suspended around the path,
     near and far, high and low — depth you walk through, not a ring */
@@ -4339,7 +4384,7 @@ window.__mvStart=function(onDone){
   it.rz=(r()*2-1)*4.2;
  });
  var finalFig=document.createElement("figure");finalFig.className="mv-card";finalFig.style.display="none";
- var finalImg=document.createElement("img");finalImg.alt="";finalImg.decoding="async";if(!IS_IOS)finalImg.src=finalMedia.src;var finalSrcSet=!IS_IOS;
+ var finalImg=document.createElement("img");finalImg.alt="";finalImg.decoding="async";finalImg.src=finalMedia.src;var finalSrcSet=true;
  finalFig.appendChild(finalImg);worldEl.appendChild(finalFig);
  var FINAL_D=camAt(128.5)+620; /* we stop 620 units in front of it and stay 15s */
  var worldScale=1,depthScale=1,lastLW=0,lastLH=0,creditsCache=0,dustCleared=false;
@@ -4397,7 +4442,7 @@ window.__mvStart=function(onDone){
   return clamp(op,0,1)*it.loadFade;
  }
  /* ---- clock: silent walk first, music joins at 20s ---- */
- var startWall=performance.now(),lastNow=startWall,lastT=0,finished=false;
+ var startWall=performance.now(),lastNow=startWall,lastT=0,finished=false,hiddenAt=0;
  var lastFrameAt=performance.now(),frameToken=0,watchdog=0;
  function scheduleFrame(){var tok=++frameToken;requestAnimationFrame(function(now){if(tok===frameToken)frame(now)});}
  var walkPhase=0,framePhase=0,gaze=[0,0],gazeVel=[0,0],debugAt=0;
@@ -4406,9 +4451,10 @@ window.__mvStart=function(onDone){
   window.removeEventListener("resize",layout);
   items.forEach(pauseMedia);
   try{audio.pause()}catch(e){}
-  if(gameRoot)gameRoot.style.visibility=prevVis;
+  if(gameRoot){gameRoot.style.visibility=prevVis;gameRoot.style.display=prevDisp}
+  if(IS_IOS)try{if(engine&&engine.resize)engine.resize()}catch(e){}
   try{if(ga)ga.applySettings(ga.settings)}catch(e){}
-  root.remove();running=false;
+  root.remove();running=false;window.__mvFinished=true;
   try{if(engine){if(engine.setPaused)engine.setPaused(false);if(engine.loop)engine.loop()}}catch(e){}
   if(onDone)onDone();
  }
@@ -4417,10 +4463,15 @@ window.__mvStart=function(onDone){
   try{
   var dt=Math.min(.05,Math.max(0,(now-lastNow)/1000));lastNow=now;
   var wallT=(now-startWall)/1000;
-  if(wallT>=MUSIC_AT)startMusic();
+  if(wallT>=MUSIC_AT){musicWanted=true;startMusic()}
   var t=wallT;
-  if(musicStarted&&audio&&!audio.muted)t=Math.max(t,MUSIC_AT+Math.min(audio.currentTime||0,152.016));
-  if(audio&&audio.ended&&musicStarted)t=Math.max(t,END_T);
+  if(musicStarted&&audio&&!audio.muted){
+   var at=MUSIC_AT+Math.min(audio.currentTime||0,152.016);
+   if(IS_IOS)at=Math.min(at,wallT+2);
+   t=Math.max(t,at);
+  }
+  if(audio&&audio.ended&&musicStarted&&(!IS_IOS||(wallT>MUSIC_AT+140&&audio.currentTime>140)))t=Math.max(t,END_T);
+  if(IS_IOS)t=Math.min(t,wallT+2);
   t=clamp(Math.max(lastT,t),0,END_T);lastT=t;
   var W=window.innerWidth,H=window.innerHeight,land=W>=H;
   /* walking without stopping — only the final photograph stops us, gently */
@@ -4509,7 +4560,20 @@ window.__mvStart=function(onDone){
   /* memories suspended in the space we are walking through */
   var candidates=[],visible=0;
   items.forEach(function(it){
-   if(!it.posterSet&&it.dz<3600){it.posterSet=true;it.poster.src=it.posterSrc}
+   if(!it.posterSet&&!it.released&&it.dz<(IS_IOS?5600:3600)&&(!IS_IOS||performance.now()>=it.retryAt)){
+    it.posterSet=true;it.posterTries++;
+    if(IS_IOS)it.poster.removeAttribute("src");
+    it.poster.src=it.posterSrc;
+   }
+   if(IS_IOS&&!it.loaded&&it.poster.complete&&it.poster.naturalWidth>0)it.loaded=true;
+   if(IS_IOS&&!it.released&&it.dz<-950){
+    it.released=true;
+    try{it.poster.removeAttribute("src")}catch(e){}
+    if(it.m.type==="video"){
+     try{it.media.pause();it.media.removeAttribute("src");it.media.load()}catch(e){}
+     it.playing=false;
+    }
+   }
    if(it.loaded&&it.loadFade<1)it.loadFade=Math.min(1,it.loadFade+dt*2.4);
    var op=(it.dz>-520&&it.dz<2900)?itemOpacity(it,t):0;
    it.op=op;
@@ -4535,9 +4599,9 @@ window.__mvStart=function(onDone){
   /* once a video has started it keeps its slot until it leaves the
      view, so it plays its full duration naturally and only then
      loops; new videos only start in a free slot (max 3 at once) */
-  var playSet={},playCount=0;
-  candidates.forEach(function(c){if(c.it.playing&&playCount<3){playSet[c.it.m.src]=1;playCount++}});
-  candidates.forEach(function(c){if(!playSet[c.it.m.src]&&playCount<3){playSet[c.it.m.src]=1;playCount++}});
+  var playSet={},playCount=0,maxPlay=IS_IOS?2:3;
+  candidates.forEach(function(c){if(c.it.playing&&playCount<maxPlay){playSet[c.it.m.src]=1;playCount++}});
+  candidates.forEach(function(c){if(!playSet[c.it.m.src]&&playCount<maxPlay){playSet[c.it.m.src]=1;playCount++}});
   items.forEach(function(it){
    if(playSet[it.m.src]&&!document.hidden)playMedia(it,t);else pauseMedia(it);
   });
@@ -4606,9 +4670,38 @@ window.__mvStart=function(onDone){
   if(window.__keepScreenOn)window.__keepScreenOn();
   if(!document.hidden&&performance.now()-lastFrameAt>1100){lastFrameAt=performance.now();scheduleFrame();}
  },700);
- document.addEventListener("visibilitychange",function(){if(!document.hidden&&!finished){lastFrameAt=performance.now();scheduleFrame();}});
+ document.addEventListener("visibilitychange",function(){
+  if(IS_IOS&&!finished){
+   if(document.hidden){hiddenAt=performance.now()}
+   else if(hiddenAt){startWall+=performance.now()-hiddenAt;lastNow=performance.now();hiddenAt=0}
+  }
+  if(!document.hidden&&!finished){lastFrameAt=performance.now();scheduleFrame();}
+ });
  window.addEventListener("pageshow",function(){if(!finished){lastFrameAt=performance.now();scheduleFrame();}});
+}
+window.__mvStart=function(onDone){
+ try{mvStartInner(onDone)}catch(e){
+  running=false;
+  var r=document.getElementById("mv-root");if(r)r.remove();
+  if(!IS_IOS)throw e;
+  setTimeout(function(){
+   try{mvStartInner(onDone)}catch(e2){
+    running=false;
+    var r2=document.getElementById("mv-root");if(r2)r2.remove();
+   }
+  },700);
+ }
 };
+/* iOS failsafe: the score screen must never appear before the finale.
+   If it somehow does (start failed or was skipped), run the finale over
+   it; the score is still there underneath when the credits end. */
+if(IS_IOS){var scoreWatch=setInterval(function(){
+ try{
+  if(running||window.__mvFinished)return;
+  var gr=document.querySelector("[data-game-root]");
+  if(gr&&gr.textContent.indexOf("لقد وصلت إلى الحقيقة")>=0)window.__mvStart(function(){});
+ }catch(e){}
+},700);}
 })();
 </script>
 </body>
